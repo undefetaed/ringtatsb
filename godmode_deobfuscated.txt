@@ -1,0 +1,234 @@
+-- ============================================================
+--  Alexander's Scripts – Godmode Toggle
+--  Deobfuscated from Jayfuscator V1.2.1
+--
+--  What this script does:
+--    • Creates a small ScreenGui with a toggle button.
+--    • Pressing the button toggles "Godmode" on/off.
+--
+--  Godmode ON:
+--    • Clones the character and re-parents it to Workspace,
+--      making the original character invisible / non-collidable.
+--    • Sets every BasePart's Transparency = 0.5 and
+--      CanCollide = false.
+--    • Locks PlatformStand on the Humanoid.
+--    • Sets CameraSubject to the cloned character's Humanoid.
+--    • On RunService.Stepped: keeps all BaseParts non-collidable
+--      and zero-velocity, zeroes AssemblyLinearVelocity, and
+--      re-applies PlatformStand each frame.
+--    • On RunService.Heartbeat: mirrors Move/MoveDirection/Jump
+--      and CFrame from the cloned character back to the original
+--      so movement inputs still register visually.
+--
+--  Godmode OFF:
+--    • Disconnects all RunService connections.
+--    • Destroys the cloned character.
+--    • Restores CanCollide and Velocity on all BaseParts.
+--    • Restores CameraSubject to the original Humanoid.
+--    • Resets PlatformStand.
+-- ============================================================
+
+-- ── Services ─────────────────────────────────────────────────
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace        = game:GetService("Workspace")
+
+-- ── Local references ─────────────────────────────────────────
+local LocalPlayer   = Players.LocalPlayer
+local CurrentCamera = Workspace.CurrentCamera
+
+-- ── State ────────────────────────────────────────────────────
+local godmodeEnabled      = false
+local clonedCharacter     = nil
+local steppedConnection   = nil
+local heartbeatConnection = nil
+
+-- ── GUI ──────────────────────────────────────────────────────
+local screenGui = Instance.new("ScreenGui")
+screenGui.ResetOnSpawn = false
+screenGui.Parent = game:GetService("CoreGui")
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size                   = UDim2.new(0, 160, 0, 110)
+mainFrame.Position               = UDim2.new(0.5, -80, 0.5, -55)
+mainFrame.BackgroundColor3       = Color3.fromRGB(15, 15, 15)
+mainFrame.BackgroundTransparency = 0.3
+mainFrame.BorderSizePixel        = 0
+mainFrame.Parent                 = screenGui
+
+local frameCorner = Instance.new("UICorner")
+frameCorner.CornerRadius = UDim.new(0, 12)
+frameCorner.Parent       = mainFrame
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size                   = UDim2.new(1, 0, 0, 35)
+titleLabel.Position               = UDim2.new(0, 0, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text                   = "Alexander's Scripts"
+titleLabel.TextColor3             = Color3.fromRGB(255, 255, 255)
+titleLabel.Font                   = Enum.Font.GothamBold
+titleLabel.TextSize               = 14
+titleLabel.Parent                 = mainFrame
+
+local toggleButton = Instance.new("TextButton")
+toggleButton.Size                   = UDim2.new(0.85, 0, 0, 45)
+toggleButton.Position               = UDim2.new(0.075, 0, 0, 45)
+toggleButton.BackgroundColor3       = Color3.fromRGB(30, 30, 30)
+toggleButton.BackgroundTransparency = 0.1
+toggleButton.Text                   = "Godmode: OFF"
+toggleButton.TextColor3             = Color3.fromRGB(255, 255, 255)
+toggleButton.Font                   = Enum.Font.GothamSemibold
+toggleButton.TextSize               = 8
+toggleButton.BorderSizePixel        = 0
+toggleButton.Parent                 = mainFrame
+
+local buttonCorner = Instance.new("UICorner")
+buttonCorner.CornerRadius = UDim.new(0, 8)
+buttonCorner.Parent       = toggleButton
+
+-- ── Drag support ──────────────────────────────────────────────
+local dragging, dragStart, startPos
+
+mainFrame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging  = true
+        dragStart = input.Position
+        startPos  = mainFrame.Position
+
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement
+    or input.UserInputType == Enum.UserInputType.Touch then
+        if dragging then
+            local delta = input.Position - dragStart
+            mainFrame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end
+end)
+
+-- ── Enable Godmode ────────────────────────────────────────────
+local function enableGodmode()
+    local character = LocalPlayer.Character
+    if not character then return end
+
+    local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+    local humanoid         = character:FindFirstChild("Humanoid")
+    if not humanoidRootPart or not humanoid then return end
+
+    -- Update button UI
+    toggleButton.Text             = "Godmode: ON"
+    toggleButton.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
+
+    -- Clone the character so movement still renders, but the real
+    -- character becomes intangible
+    character.Archivable = true
+    clonedCharacter        = character:Clone()
+    clonedCharacter.Parent = Workspace
+
+    -- Make every part of the real character non-collidable
+    for _, part in pairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.Transparency = 0.5
+            part.CanCollide   = false
+        end
+    end
+
+    -- Lock humanoid so the server can't push the character around
+    humanoid.PlatformStand = true
+    humanoid:ChangeState(Enum.HumanoidStateType.Landed)
+
+    -- Aim the camera at the visible clone
+    CurrentCamera.CameraSubject = clonedCharacter:FindFirstChild("Humanoid")
+
+    -- Every physics step: zero out velocity and keep parts intangible
+    steppedConnection = RunService.Stepped:Connect(function()
+        for _, part in pairs(character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide             = false
+                part.Velocity               = Vector3.zero
+                part.AssemblyLinearVelocity = Vector3.zero
+            end
+        end
+        humanoid.PlatformStand = true
+    end)
+
+    -- Every heartbeat: mirror the clone's movement onto the real character
+    heartbeatConnection = RunService.Heartbeat:Connect(function()
+        local cloneRoot  = clonedCharacter:FindFirstChild("HumanoidRootPart")
+        local cloneHuman = clonedCharacter:FindFirstChild("Humanoid")
+        if not cloneRoot or not cloneHuman then return end
+
+        humanoid:Move(cloneHuman.MoveDirection)
+        humanoid.Jump = cloneHuman.Jump
+
+        humanoidRootPart.CFrame                 = CFrame.new(cloneRoot.CFrame.Position)
+        humanoidRootPart.AssemblyLinearVelocity = Vector3.zero
+    end)
+end
+
+-- ── Disable Godmode ───────────────────────────────────────────
+local function disableGodmode()
+    local character = LocalPlayer.Character
+    if not character then return end
+
+    local humanoid = character:FindFirstChild("Humanoid")
+
+    -- Update button UI
+    toggleButton.Text             = "Godmode: OFF"
+    toggleButton.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+
+    -- Stop per-frame hooks
+    if steppedConnection then
+        steppedConnection:Disconnect()
+        steppedConnection = nil
+    end
+    if heartbeatConnection then
+        heartbeatConnection:Disconnect()
+        heartbeatConnection = nil
+    end
+
+    -- Remove the clone
+    if clonedCharacter then
+        clonedCharacter:Destroy()
+        clonedCharacter = nil
+    end
+
+    -- Restore collision on the real character
+    for _, part in pairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = true
+            part.Velocity   = Vector3.zero
+        end
+    end
+
+    -- Restore camera and humanoid state
+    if humanoid then
+        CurrentCamera.CameraSubject = humanoid
+        humanoid.PlatformStand      = false
+    end
+end
+
+-- ── Toggle button handler ─────────────────────────────────────
+toggleButton.MouseButton1Click:Connect(function()
+    godmodeEnabled = not godmodeEnabled
+
+    if godmodeEnabled then
+        enableGodmode()
+    else
+        disableGodmode()
+    end
+end)
